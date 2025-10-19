@@ -65,13 +65,12 @@ class BIMmepEngineeringProperties(PropertyGroup):
     )
     
     conduit_diameter: FloatProperty(
-        name="Conduit Diameter",
-        description="Diameter of conduit in meters",
-        default=0.05,  # 50mm
-        min=0.01,
-        max=0.5,
-        precision=3,
-        unit='LENGTH'
+        name="Conduit Diameter (mm)",
+        description="Diameter of conduit in millimeters",
+        default=100.0,
+        min=10.0,
+        max=500.0,
+        precision=1
     )
     
     target_disciplines: StringProperty(

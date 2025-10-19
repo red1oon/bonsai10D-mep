@@ -621,7 +621,7 @@ class IFCGeometryGenerator:
         
         print(f"\n📦 Generating IFC geometry:")
         print(f"   Waypoints: {len(waypoints)}")
-        print(f"   Diameter: {diameter}mm")
+        print(f"   Diameter: {diameter}mm ({diameter/1000.0}m)")
         
         if not ifc_file or len(waypoints) < 2:
             print(f"   ✗ Invalid input (file={ifc_file is not None}, waypoints={len(waypoints)})")
@@ -656,7 +656,7 @@ class IFCGeometryGenerator:
                 
                 if segment:
                     created_elements.append(segment)
-                    print(f"  ✓ Segment {i+1}: {start_pt} → {end_pt} (length: {length:.2f}m)")
+                    #print(f"  ✓ Segment {i+1}: {start_pt} → {end_pt} (length: {length:.2f}m)")
             
             # Create fittings at waypoints (except start/end)
             if len(waypoints) > 2:
@@ -667,13 +667,18 @@ class IFCGeometryGenerator:
                     )
                     if fitting:
                         created_elements.append(fitting)
-                        print(f"  ✓ Created elbow {i} at waypoint {waypoints[i]}")
+                        #print(f"  ✓ Created elbow {i} at waypoint {waypoints[i]}")
             
             success = len(created_elements) > 0
             if success:
                 all_elements = created_elements
                 global_ids = [elem.GlobalId for elem in all_elements if hasattr(elem, 'GlobalId')]
                 print(f"\n✓ Generated {len(global_ids)} IFC elements successfully")
+                total_length = sum(
+                    (Vector(waypoints[i+1]) - Vector(waypoints[i])).length 
+                    for i in range(len(waypoints) - 1)
+                )
+                print(f"  📏 Total conduit length: {total_length:.2f}m ({len(waypoints)-1} segments)")
                 self._create_blender_geometry(ifc_file, created_elements, waypoints, diameter)
                 return global_ids  # Return list of GlobalIds instead of True
             else:

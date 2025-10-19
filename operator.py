@@ -371,17 +371,8 @@ class VisualizeRoutingObstacles(Operator):
                 show_clearance_zones=True,
                 show_corridor=True
             )
-            
-            # Navigate camera to view the scene
-            bpy.ops.object.select_all(action='DESELECT')
-            for obj_list in created.values():
-                if isinstance(obj_list, list):
-                    for obj in obj_list:
-                        if obj:
-                            obj.select_set(True)
-                elif obj_list:
-                    obj_list.select_set(True)
-            
+            # Selection and viewport navigation handled by focus functions below
+
             # Auto-focus on path if it exists, otherwise show obstacles
             if waypoints and len(waypoints) > 2:
                 # Path exists - focus on it
@@ -395,7 +386,8 @@ class VisualizeRoutingObstacles(Operator):
                     (start[1] + end[1]) / 2,
                     (start[2] + end[2]) / 2
                 )
-                visualization.navigate_to_view(midpoint)
+                visualization.focus_on_obstacles
+                visualization.navigate_to_view()
                 self.report({'INFO'}, 
                            f"✓ Obstacles shown: {len(obstacle_bboxes)} elements")
             
@@ -442,19 +434,6 @@ class ValidateConduitRoute(Operator):
         fed_props = context.scene.BIMFederationProperties
         
         # Check if route exists (must have generated conduit first)
-        # Generate IFC geometry using tool
-        import bonsai.tool as bonsai_tool
-        ifc_file = bonsai_tool.Ifc.get()
-        # 
-        generator = tool.IFCGeometryGenerator()
-        #success = generator.generate_conduit(ifc_file, waypoints, diameter)
-        # 
-        if not success:
-           self.report({'ERROR'}, "Failed to generate IFC geometry")
-           return {"CANCELLED"}
-        
-        # TEST MODE: Skip IFC writing, only visualize routing
-        #success = True #comment this when use in production
         
         # Find recently created conduit elements
         electrical_system = None

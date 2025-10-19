@@ -241,73 +241,69 @@ def clear_debug_objects():
     
     print(f"✓ Cleared {len(objects_to_remove)} debug objects")
 
-def navigate_to_view(
-    target_location: Tuple[float, float, float],
-    view_distance: float = 15.0
-) -> bool:
+def navigate_to_view() -> bool:
     """
-    Smoothly animate viewport to focus on target location with X-ray mode
-    Uses Blender's native view_selected for smooth zoom animation
-    
-    Args:
-        target_location: (x, y, z) point to center on in Blender coordinates
-        view_distance: Distance to zoom (unused - Blender calculates automatically)
-        
-    Returns:
-        True if viewport adjusted successfully, False otherwise
+    Smoothly animate viewport to focus on currently selected objects with X-ray mode
     """
     import bpy
     
+    # FIRST: Trigger the animation BEFORE changing anything
     success = False
-    
-    # Find 3D viewport and adjust view
     for area in bpy.context.screen.areas:
         if area.type == 'VIEW_3D':
-            for space in area.spaces:
-                if space.type == 'VIEW_3D':
-                    # Save current X-ray state before enabling
-                    if not space.shading.show_xray:
-                        # Store original alpha (or flag that X-ray was off)
-                        bpy.context.scene["MEP_saved_xray_alpha"] = -1.0  # -1 means "was off"
-                    else:
-                        # Store current alpha value
-                        bpy.context.scene["MEP_saved_xray_alpha"] = space.shading.xray_alpha
-                    
-                    # Enable X-ray mode for see-through
-                    space.shading.show_xray = True
-                    space.shading.xray_alpha = 0.3  # 30% building opacity
-                    
-                    print(f"✓ X-ray mode: ON (30% opacity)")
-                    print(f"  Saved previous state: {bpy.context.scene['MEP_saved_xray_alpha']}")
-                    
+            for region in area.regions:
+                if region.type == 'WINDOW':
+                    override = {'area': area, 'region': region}
+                    with bpy.context.temp_override(**override):
+                        bpy.ops.view3d.view_selected('INVOKE_DEFAULT', use_all_regions=False)
                     success = True
+                    print(f"🎬 Viewport animated to selection")
                     break
             break
     
-    # Now trigger smooth zoom using Blender's native frame selected
-    # This requires that debug objects are already selected
-    # Now trigger smooth zoom using Blender's native frame selected
-    # Need to override context to provide proper 3D view region
+    # THEN: Enable X-ray mode (doesn't interrupt animation)
     if success:
-        try:
-            # Find the area and region we just modified
-            for area in bpy.context.screen.areas:
-                if area.type == 'VIEW_3D':
-                    for region in area.regions:
-                        if region.type == 'WINDOW':
-                            override = {'area': area, 'region': region}
-                            with bpy.context.temp_override(**override):
-                                bpy.ops.view3d.view_selected(use_all_regions=False)
-                            print(f"✓ Smooth zoom animation to conduit location")
-                            break
+        for area in bpy.context.screen.areas:
+            if area.type == 'VIEW_3D':
+                space = area.spaces.active
+                if space.type == 'VIEW_3D':
+                    if not space.shading.show_xray:
+                        bpy.context.scene["MEP_saved_xray_alpha"] = -1.0
+                    else:
+                        bpy.context.scene["MEP_saved_xray_alpha"] = space.shading.xray_alpha
+                    
+                    space.shading.show_xray = True
+                    space.shading.xray_alpha = 0.3
+                    print(f"✅ X-ray mode: ON (30% opacity)")
                     break
-        except Exception as e:
-            print(f"⚠  Could not animate zoom: {e}")
-    
-    if not success:
-        print("⚠  Could not find 3D viewport to adjust")
     
     return success
+
+def focus_on_obstacles() -> bool:
+    """
+    Select all MEP debug obstacle objects for viewport focus
+    
+    Returns:
+        True if objects selected successfully
+    """
+    import bpy
+    
+    # Deselect everything
+    bpy.ops.object.select_all(action='DESELECT')
+    
+    # Select all MEP Debug objects
+    selected_count = 0
+    for obj in bpy.data.objects:
+        if obj.name.startswith("MEP Debug"):
+            obj.select_set(True)
+            selected_count += 1
+            
+            # Set first as active
+            if selected_count == 1:
+                bpy.context.view_layer.objects.active = obj
+    
+    print(f"✅ Selected {selected_count} debug objects")
+    return selected_count > 0
 
 def focus_on_path() -> bool:
     """
@@ -368,8 +364,11 @@ def focus_on_path() -> bool:
         if obj.name.startswith("MEP Debug"):
             if "Start Point" not in obj.name and "End Point" not in obj.name:
                 obj.hide_set(True)
+     
+    print(f"✅ Focused on {len(conduit_objects)} conduit elements")
     
-    print(f"✓ Focused on {len(conduit_objects)} conduit elements")
+    # NOW ANIMATE VIEWPORT TO SELECTED CONDUITS
+    navigate_to_view()  # This will animate to the selected conduits
     return True
 
 def visualize_routing_scenario(
@@ -478,44 +477,3 @@ def visualize_routing_scenario(
         print(f"  - Corridor: 1 wireframe box")
     
     return created_objects
-
-# ============================================================================
-# USAGE EXAMPLE (for testing)
-# ============================================================================
-
-if __name__ == "__main__":
-    # Example: Visualize a simple routing scenario
-    
-    # Clear previous debug objects
-    clear_debug_objects()
-    
-    # Define scenario
-    start = (-50428.0, 34202.0, 6.0)
-    end = (-50434.0, 34210.0, 6.0)
-    
-    # Sample obstacles (from your Terminal 1 data)
-    obstacles = [
-        (-50428.2, 34201.8, 5.95, -50427.8, 34202.2, 6.05),  # Near start
-        (-50430.0, 34205.0, 5.9, -50429.6, 34205.4, 6.1),    # Mid corridor
-        (-50433.8, 34209.8, 5.95, -50433.4, 34210.2, 6.05),  # Near end
-    ]
-    
-    clearance = 0.5
-    
-    # Create visualization
-    objects = visualize_routing_scenario(
-        start, end, obstacles, clearance,
-        show_clearance_zones=True,
-        show_corridor=True
-    )
-    
-    # Navigate camera to view
-    midpoint = (
-        (start[0] + end[0]) / 2,
-        (start[1] + end[1]) / 2,
-        (start[2] + end[2]) / 2
-    )
-    navigate_to_view(midpoint, distance=20.0)
-    
-    print("\n✓ Visualization complete!")
-    print("Run clear_debug_objects() to remove all debug objects")
