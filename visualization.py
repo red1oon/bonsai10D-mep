@@ -152,23 +152,16 @@ def create_clearance_zone(
 ) -> bpy.types.Object:
     """
     Create a wireframe box showing clearance zone around obstacle
-    
-    Args:
-        bbox: Original obstacle bbox (min_x, min_y, min_z, max_x, max_y, max_z)
-        clearance: Buffer distance in meters
-        name: Object name (will be prefixed with "MEP Debug Clearance ")
-        
-    Returns:
-        Created Blender object
+    ...
     """
-    # Expand bbox by clearance
+    # Expand bbox by clearance (XY only, not Z - electrical fixtures don't need vertical clearance)
     expanded_bbox = (
-        bbox[0] - clearance,  # min_x
-        bbox[1] - clearance,  # min_y
-        bbox[2] - clearance,  # min_z
-        bbox[3] + clearance,  # max_x
-        bbox[4] + clearance,  # max_y
-        bbox[5] + clearance   # max_z
+        bbox[0] - clearance,  # min_x - inflate
+        bbox[1] - clearance,  # min_y - inflate
+        bbox[2],              # min_z - DON'T inflate
+        bbox[3] + clearance,  # max_x - inflate
+        bbox[4] + clearance,  # max_y - inflate
+        bbox[5]               # max_z - DON'T inflate
     )
     
     # Yellow wireframe for clearance zones
@@ -218,51 +211,6 @@ def create_corridor_visualization(
         wireframe=True
     )
 
-
-def create_path_line(
-    waypoints: List[Tuple[float, float, float]],
-    name: str = "Path"
-) -> bpy.types.Object:
-    """
-    Create a line/curve showing the routing path
-    
-    Args:
-        waypoints: List of (x, y, z) points forming the path
-        name: Object name (will be prefixed with "MEP Debug ")
-        
-    Returns:
-        Created Blender curve object
-    """
-    if len(waypoints) < 2:
-        return None
-    
-    # Create curve data
-    curve_data = bpy.data.curves.new(f"MEP Debug {name}", type='CURVE')
-    curve_data.dimensions = '3D'
-    curve_data.resolution_u = 2
-    curve_data.bevel_depth = 0.05  # Line thickness
-    
-    # Create spline
-    polyline = curve_data.splines.new('POLY')
-    polyline.points.add(len(waypoints) - 1)
-    
-    for i, point in enumerate(waypoints):
-        x, y, z = point
-        polyline.points[i].co = (x, y, z, 1)
-    
-    # Create object
-    obj = bpy.data.objects.new(f"MEP Debug {name}", curve_data)
-    bpy.context.scene.collection.objects.link(obj)
-    
-    # Green material for path
-    mat = bpy.data.materials.new(name=f"MEP Debug Material {name}")
-    mat.diffuse_color = (0.0, 1.0, 0.0, 1.0)  # Bright green
-    mat.use_nodes = False
-    obj.data.materials.append(mat)
-    
-    return obj
-
-
 def clear_debug_objects():
     """
     Remove all MEP debug visualization objects from the scene
@@ -292,141 +240,6 @@ def clear_debug_objects():
             bpy.data.curves.remove(curve)
     
     print(f"✓ Cleared {len(objects_to_remove)} debug objects")
-
-
-def visualize_routing_scenario(
-    start: Tuple[float, float, float],
-    end: Tuple[float, float, float],
-    obstacles: List[Tuple[float, float, float, float, float, float]],
-    clearance: float,
-    waypoints: Optional[List[Tuple[float, float, float]]] = None,
-    show_clearance_zones: bool = True,
-    show_corridor: bool = True
-) -> dict:
-    """
-    Complete visualization of a routing scenario
-    
-    Args:
-        start: Start point (x, y, z) in IFC coordinates
-        end: End point (x, y, z) in IFC coordinates
-        obstacles: List of obstacle bboxes (min_x, min_y, min_z, max_x, max_y, max_z)
-        clearance: Clearance distance in meters
-        waypoints: Optional list of route waypoints
-        show_clearance_zones: Show clearance zones around obstacles
-        show_corridor: Show routing corridor
-        
-    Returns:
-        Dictionary of created Blender objects
-    """
-    # IFC coordinates match Blender coordinates - no offset needed
-    # Calculate coordinate offset from first building object
-    import bpy
-    offset_x = 0
-    offset_y = 0
-    offset_z = 0
-    
-    # Find any IFC building object to determine offset
-    for obj in bpy.data.objects:
-        if obj.type == 'MESH' and 'Ifc' in obj.name:
-            # Building is around (120, -20, 10), IFC coords around (-50387, 34273, 6)
-            # Estimate offset from object location vs expected IFC coords
-            # Use your start point as reference
-            offset_x = start[0] - 120  # Adjust to building X center
-            offset_y = start[1] + 20   # Adjust to building Y center  
-            offset_z = start[2] - 6    # Adjust to building Z
-            print(f"📍 Detected offset from building: ({offset_x:.1f}, {offset_y:.1f}, {offset_z:.1f})")
-            break
-    
-    if offset_x == 0:
-        print(f"⚠️  No building objects found - using raw IFC coordinates")
-    
-    # Apply offset to all coordinates (currently zero)
-    start = (start[0] - offset_x, start[1] - offset_y, start[2] - offset_z)
-    end = (end[0] - offset_x, end[1] - offset_y, end[2] - offset_z)
-    
-    # Apply offset to obstacles
-    offset_obstacles = []
-    for bbox in obstacles:
-        offset_bbox = (
-            bbox[0] - offset_x, bbox[1] - offset_y, bbox[2] - offset_z,
-            bbox[3] - offset_x, bbox[4] - offset_y, bbox[5] - offset_z
-        )
-        offset_obstacles.append(offset_bbox)
-    
-    obstacles = offset_obstacles
-    
-    # Rest of function continues as before...
-    created_objects = {}
-    
-    # Start point (green sphere)
-    created_objects['start'] = create_debug_sphere(
-        start,
-        radius=0.5,
-        color=(0.0, 1.0, 0.0, 1.0),  # Green
-        name="Start Point"
-    )
-    
-    # End point (red sphere)
-    created_objects['end'] = create_debug_sphere(
-        end,
-        radius=0.5,
-        color=(1.0, 0.0, 0.0, 1.0),  # Red
-        name="End Point"
-    )
-    
-    # Corridor (optional)
-    if show_corridor:
-        buffer = clearance * 3  # Corridor is wider than clearance
-        created_objects['corridor'] = create_corridor_visualization(
-            start, end, buffer
-        )
-    
-    # Obstacles and clearance zones
-    created_objects['obstacles'] = []
-    created_objects['clearances'] = []
-    
-    for i, bbox in enumerate(obstacles):
-        # Obstacle box (semi-transparent red)
-        obs_obj = create_obstacle_box(
-            bbox,
-            color=(1.0, 0.0, 0.0, 0.3),  # Red, 30% opacity
-            name=f"Obstacle {i+1}",
-            wireframe=True
-        )
-        created_objects['obstacles'].append(obs_obj)
-        
-        # Clearance zone (optional, yellow wireframe)
-        if show_clearance_zones:
-            clear_obj = create_clearance_zone(
-                bbox,
-                clearance,
-                name=f"{i+1}"
-            )
-            created_objects['clearances'].append(clear_obj)
-    
-    # Create path line if waypoints provided
-    if waypoints and len(waypoints) >= 2:
-        # Apply same coordinate offset to waypoints
-        offset_waypoints = [
-            (wp[0] - offset_x, wp[1] - offset_y, wp[2] - offset_z)
-            for wp in waypoints
-        ]
-        created_objects['path'] = create_path_line(
-            offset_waypoints,
-            name="Conduit Route"
-        )
-    
-    print(f"✓ Visualization created:")
-    print(f"  - Start/End points: 2 spheres")
-    if waypoints:
-        print(f"  - Route path: {len(waypoints)} waypoints (green curve)")
-    print(f"  - Obstacles: {len(obstacles)} boxes")
-    if show_clearance_zones:
-        print(f"  - Clearance zones: {len(obstacles)} wireframes")
-    if show_corridor:
-        print(f"  - Corridor: 1 wireframe box")
-    
-    return created_objects
 
 def navigate_to_view(
     target_location: Tuple[float, float, float],
@@ -495,6 +308,176 @@ def navigate_to_view(
         print("⚠  Could not find 3D viewport to adjust")
     
     return success
+
+def focus_on_path() -> bool:
+    """
+    Focus viewport on IFC conduit segments
+    Selects only the newly created conduit route
+    
+    Returns:
+        True if successful, False if no conduit found
+    """
+    import bpy
+    
+    # Retrieve stored conduit element IDs (created in last routing operation)
+    if "MEP_last_conduit_ids" not in bpy.context.scene:
+        print("✗ No conduit IDs found - route conduit first")
+        return False
+    
+    import json
+    conduit_ids = json.loads(bpy.context.scene["MEP_last_conduit_ids"])
+    
+    if not conduit_ids:
+        print("✗ No conduit elements stored")
+        return False
+    
+    # Find objects matching the stored GlobalIds
+    conduit_objects = []
+    for obj in bpy.data.objects:
+        # Check if object has IFC data with matching GlobalId
+        if hasattr(obj, 'BIMObjectProperties'):
+            ifc_definition_id = obj.BIMObjectProperties.ifc_definition_id
+            if ifc_definition_id:
+                # Get IFC element
+                import bonsai.tool as tool
+                ifc_file = tool.Ifc.get()
+                if ifc_file:
+                    try:
+                        element = ifc_file.by_id(ifc_definition_id)
+                        if hasattr(element, 'GlobalId') and element.GlobalId in conduit_ids:
+                            conduit_objects.append(obj)
+                    except:
+                        pass
+    
+    if not conduit_objects:
+        print(f"✗ No Blender objects found for {len(conduit_ids)} conduit IDs")
+        return False
+    
+    # Deselect everything
+    bpy.ops.object.select_all(action='DESELECT')
+    
+    # Select only the new conduit objects
+    for obj in conduit_objects:
+        obj.select_set(True)
+    
+    # Set first as active
+    bpy.context.view_layer.objects.active = conduit_objects[0]
+    
+    # Hide MEP debug obstacles (keep start/end spheres)
+    for obj in bpy.data.objects:
+        if obj.name.startswith("MEP Debug"):
+            if "Start Point" not in obj.name and "End Point" not in obj.name:
+                obj.hide_set(True)
+    
+    print(f"✓ Focused on {len(conduit_objects)} conduit elements")
+    return True
+
+def visualize_routing_scenario(
+    start: Tuple[float, float, float],
+    end: Tuple[float, float, float],
+    obstacles: List[Tuple[float, float, float, float, float, float]],
+    clearance: float,
+    waypoints: Optional[List[Tuple[float, float, float]]] = None,
+    show_clearance_zones: bool = True,
+    show_corridor: bool = True
+) -> dict:
+    """
+    Complete visualization of a routing scenario
+    
+    Args:
+        start: Start point (x, y, z) in IFC coordinates
+        end: End point (x, y, z) in IFC coordinates
+        obstacles: List of obstacle bboxes (min_x, min_y, min_z, max_x, max_y, max_z)
+        clearance: Clearance distance in meters
+        waypoints: Optional list of route waypoints
+        show_clearance_zones: Show clearance zones around obstacles
+        show_corridor: Show routing corridor
+        
+    Returns:
+        Dictionary of created Blender objects
+    """
+    # Use cached offset from routing operator
+    import bpy
+    cached = bpy.context.scene.get("MEP_cached_offset")
+    if cached:
+        offset_x, offset_y, offset_z = cached
+        print(f"📍 Using cached offset: ({offset_x:.1f}, {offset_y:.1f}, {offset_z:.1f})")
+    else:
+        offset_x = offset_y = offset_z = 0.0
+        print(f"⚠️  No cached offset found")    
+    # Apply offset to all coordinates (currently zero)
+    start = (start[0] - offset_x, start[1] - offset_y, start[2] - offset_z)
+    end = (end[0] - offset_x, end[1] - offset_y, end[2] - offset_z)
+    
+    # Apply offset to obstacles
+    offset_obstacles = []
+    for bbox in obstacles:
+        offset_bbox = (
+            bbox[0] - offset_x, bbox[1] - offset_y, bbox[2] - offset_z,
+            bbox[3] - offset_x, bbox[4] - offset_y, bbox[5] - offset_z
+        )
+        offset_obstacles.append(offset_bbox)
+    
+    obstacles = offset_obstacles
+    
+    # Rest of function continues as before...
+    created_objects = {}
+    
+    # Start point (green sphere)
+    created_objects['start'] = create_debug_sphere(
+        start,
+        radius=0.5,
+        color=(0.0, 1.0, 0.0, 1.0),  # Green
+        name="Start Point"
+    )
+    
+    # End point (red sphere)
+    created_objects['end'] = create_debug_sphere(
+        end,
+        radius=0.5,
+        color=(1.0, 0.0, 0.0, 1.0),  # Red
+        name="End Point"
+    )
+    
+    # Corridor (optional)
+    if show_corridor:
+        buffer = clearance * 3  # Corridor is wider than clearance
+        created_objects['corridor'] = create_corridor_visualization(
+            start, end, buffer
+        )
+    
+    # Obstacles and clearance zones
+    created_objects['obstacles'] = []
+    created_objects['clearances'] = []
+    
+    for i, bbox in enumerate(obstacles):
+        # Obstacle box (semi-transparent red)
+        obs_obj = create_obstacle_box(
+            bbox,
+            color=(1.0, 0.0, 0.0, 0.3),  # Red, 30% opacity
+            name=f"Obstacle {i+1}",
+            wireframe=True
+        )
+        created_objects['obstacles'].append(obs_obj)
+        
+        # Clearance zone (optional, yellow wireframe)
+        if show_clearance_zones:
+            clear_obj = create_clearance_zone(
+                bbox,
+                clearance,
+                name=f"{i+1}"
+            )
+            created_objects['clearances'].append(clear_obj)
+    
+    print(f"✓ Visualization created:")
+    print(f"  - Start/End points: 2 spheres")
+    print(f"  - Obstacles: {len(obstacles)} boxes")
+    if show_clearance_zones:
+        print(f"  - Clearance zones: {len(obstacles)} wireframes")
+    if show_corridor:
+        print(f"  - Corridor: 1 wireframe box")
+    
+    return created_objects
 
 # ============================================================================
 # USAGE EXAMPLE (for testing)

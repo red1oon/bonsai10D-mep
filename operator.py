@@ -85,17 +85,57 @@ class RouteMEPConduit(Operator):
         
         # Query obstacles along corridor using federation
         try:
-            disciplines = [d.strip() for d in mep_props.target_disciplines.split(',') if d.strip()]
+            # Filter to essential blocking disciplines only (not FP, SP, CW)
+            disciplines = ['STR', 'ACMV']  # Structural, mechanical only, not avoid architectural
             
             obstacles = index.query_corridor(
                 start=start,
                 end=end,
                 buffer=clearance,
-                disciplines=disciplines if disciplines else None
+                disciplines=disciplines
             )
             
             self.report({'INFO'}, f"Found {len(obstacles)} obstacles")
             
+            # DEDUPLICATION CHECK (NEW)
+            print(f"\n{'='*70}")
+            print(f"OBSTACLE INVENTORY CHECK")
+            print(f"{'='*70}")
+            
+            from collections import defaultdict
+            unique_obstacles = []
+            seen_bboxes = set()
+            duplicates = 0
+            
+            for obs in obstacles:
+                # Create hashable key from bbox (rounded to 0.01m precision)
+                bbox_key = tuple(round(x, 2) for x in obs.bbox)
+                
+                if bbox_key not in seen_bboxes:
+                    unique_obstacles.append(obs)
+                    seen_bboxes.add(bbox_key)
+                else:
+                    duplicates += 1
+            
+            print(f"Original obstacles: {len(obstacles)}")
+            print(f"Unique obstacles: {len(unique_obstacles)}")
+            print(f"Duplicates removed: {duplicates}")
+            
+            if duplicates > 0:
+                print(f"  ⚠️  Found duplicates - using deduplicated set")
+                obstacles = unique_obstacles
+                print(f"  ℹ️  This likely means elements are in multiple source IFC files")
+            
+            # Obstacle breakdown by discipline
+            from collections import Counter
+            discipline_counts = Counter(obs.discipline for obs in obstacles)
+            print(f"\nObstacles by discipline:")
+            for disc in sorted(discipline_counts.keys()):
+                print(f"  {disc}: {discipline_counts[disc]}")
+            
+            print(f"{'='*70}\n")
+            # Store only the bboxes (tuples of floats)
+            context.scene["MEP_filtered_obstacles"] = [obs.bbox for obs in obstacles]
             # Convert FederationElement to bbox tuples
             obstacle_bboxes = [obs.bbox for obs in obstacles]
             
@@ -125,9 +165,38 @@ class RouteMEPConduit(Operator):
             return {"CANCELLED"}
         
         # CALL TOOL LAYER - Main refactoring change here!
+        # Run pathfinding
         try:
-            router = tool.ConduitRouter(federation_index=index)
+            # Calculate and store offset for visualization (do this ONCE)
+            # Find actual placed geometry (not types at origin or ghost elements)
+            offset_x, offset_y, offset_z = 0.0, 0.0, 0.0
             
+            for obj in bpy.data.objects:
+                if obj.type == 'MESH' and 'Ifc' in obj.name:
+                    # Skip type/style objects
+                    if 'Style' in obj.name or 'Type' in obj.name:
+                        continue
+                    # Skip objects at or very near origin (ghosts/types)
+                    if abs(obj.location.x) < 1.0 and abs(obj.location.y) < 1.0 and abs(obj.location.z) < 1.0:
+                        continue
+                    # Skip objects that don't have IFC properties
+                    if not hasattr(obj, 'BIMObjectProperties'):
+                        continue
+                    if not obj.BIMObjectProperties.ifc_definition_id:
+                        continue
+                    
+                    # Found real placed IFC geometry!
+                    offset_x = start[0] - obj.location.x
+                    offset_y = start[1] - obj.location.y
+                    offset_z = start[2] - obj.location.z
+                    print(f"📍 Using reference object: {obj.name} at ({obj.location.x:.1f}, {obj.location.y:.1f}, {obj.location.z:.1f})")
+                    break
+            
+            # Store in scene for reuse
+            context.scene["MEP_cached_offset"] = (offset_x, offset_y, offset_z)
+            print(f"📍 Cached offset: ({offset_x:.1f}, {offset_y:.1f}, {offset_z:.1f})")
+            
+            router = tool.ConduitRouter(federation_index=index)            
             waypoints = router.route(
                 start=start,
                 end=end,
@@ -159,12 +228,19 @@ class RouteMEPConduit(Operator):
             ifc_file = bonsai_tool.Ifc.get()
             
             generator = tool.IFCGeometryGenerator()
-            success = generator.generate_conduit(ifc_file, waypoints, diameter)
+            global_ids = generator.generate_conduit(ifc_file, waypoints, diameter)
             
-            if not success:
+            if not global_ids:
                 self.report({'ERROR'}, "Failed to generate IFC geometry")
                 return {"CANCELLED"}
             
+            # Store GlobalIds for focus
+            import json
+            context.scene["MEP_last_conduit_ids"] = json.dumps(global_ids)
+            
+            self.report({'INFO'}, 
+                       f"✓ Conduit route complete! Created {len(global_ids)} elements. "
+                       "Click 'View Conduit Routing' to visualize.")
             self.report({'INFO'}, 
                        f"✓ Conduit route complete! Created {len(waypoints)-1} segments. "
                        "Click 'View Conduit Routing' to visualize.")
@@ -261,27 +337,37 @@ class VisualizeRoutingObstacles(Operator):
         try:
             disciplines = [d.strip() for d in mep_props.target_disciplines.split(',') if d.strip()]
             
-            obstacles = index.query_corridor(
-                start=start,
-                end=end,
-                buffer=clearance,
-                disciplines=disciplines if disciplines else None
-            )
-            
-            self.report({'INFO'}, f"Found {len(obstacles)} obstacles")
-            
-            # Convert FederationElement to bbox tuples
-            obstacle_bboxes = [obs.bbox for obs in obstacles]
+            # Reuse obstacles from routing (if available)
+            if "MEP_filtered_obstacles" in context.scene:
+                obstacle_bboxes = context.scene["MEP_filtered_obstacles"]
+                # Note: these are already bbox tuples, not FederationElement objects
+                print(f"✓ Using stored obstacles from routing: {len(obstacle_bboxes)}")
+            else:
+                # Fallback: query again
+                obstacles = index.query_corridor(
+                    start=start,
+                    end=end,
+                    buffer=clearance,
+                    disciplines=disciplines if disciplines else None
+                )
+                obstacle_bboxes = [obs.bbox for obs in obstacles] 
+                print(f"⚠️  No stored obstacles, queried: {len(obstacle_bboxes)}")
+            self.report({'INFO'}, f"✓ Visualization created: {len(obstacle_bboxes)} obstacles shown") 
             
             # Clear previous visualization
             visualization.clear_debug_objects()
-            
+            waypoints = None
+            if "MEP_last_route_waypoints" in context.scene:
+                import json
+                waypoints = json.loads(context.scene["MEP_last_route_waypoints"])
+                print(f"✓ Retrieved {len(waypoints)} waypoints for visualization")
             # Create visualization
             created = visualization.visualize_routing_scenario(
                 start=start,
                 end=end,
                 obstacles=obstacle_bboxes,
                 clearance=clearance,
+                waypoints=waypoints,
                 show_clearance_zones=True,
                 show_corridor=True
             )
@@ -296,15 +382,22 @@ class VisualizeRoutingObstacles(Operator):
                 elif obj_list:
                     obj_list.select_set(True)
             
-            # Navigate to view with smooth animation
-            midpoint = (
-                (start[0] + end[0]) / 2,
-                (start[1] + end[1]) / 2,
-                (start[2] + end[2]) / 2
-            )
-            visualization.navigate_to_view(midpoint)
-            self.report({'INFO'}, 
-                       f"✓ Visualization created: {len(obstacles)} obstacles shown")
+            # Auto-focus on path if it exists, otherwise show obstacles
+            if waypoints and len(waypoints) > 2:
+                # Path exists - focus on it
+                visualization.focus_on_path()
+                self.report({'INFO'}, 
+                           f"✓ Path visualized: {len(waypoints)} waypoints")
+            else:
+                # No path - navigate to obstacles
+                midpoint = (
+                    (start[0] + end[0]) / 2,
+                    (start[1] + end[1]) / 2,
+                    (start[2] + end[2]) / 2
+                )
+                visualization.navigate_to_view(midpoint)
+                self.report({'INFO'}, 
+                           f"✓ Obstacles shown: {len(obstacle_bboxes)} elements")
             
         except Exception as e:
             self.report({'ERROR'}, f"Visualization failed: {str(e)}")
@@ -349,11 +442,19 @@ class ValidateConduitRoute(Operator):
         fed_props = context.scene.BIMFederationProperties
         
         # Check if route exists (must have generated conduit first)
+        # Generate IFC geometry using tool
         import bonsai.tool as bonsai_tool
         ifc_file = bonsai_tool.Ifc.get()
-        if not ifc_file:
-            self.report({'ERROR'}, "No IFC file loaded")
-            return {"CANCELLED"}
+        # 
+        generator = tool.IFCGeometryGenerator()
+        #success = generator.generate_conduit(ifc_file, waypoints, diameter)
+        # 
+        if not success:
+           self.report({'ERROR'}, "Failed to generate IFC geometry")
+           return {"CANCELLED"}
+        
+        # TEST MODE: Skip IFC writing, only visualize routing
+        #success = True #comment this when use in production
         
         # Find recently created conduit elements
         electrical_system = None
